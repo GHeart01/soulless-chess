@@ -45,7 +45,13 @@ final class GameModel {
         didSet { UserDefaults.standard.set(elo, forKey: "elo") }
     }
     static let fullStrength = 3200.0
+    /// Seconds for the deep search of each position, and for each of Stockfish's own moves.
+    var thinkingTime = UserDefaults.standard.object(forKey: "thinkingTime") as? Int ?? 10 {
+        didSet { UserDefaults.standard.set(thinkingTime, forKey: "thinkingTime") }
+    }
     private(set) var isThinking = false
+    /// Stockfish's chosen move, held back until the position on screen is fully analysed.
+    private var reply: Move?
 
     private(set) var engineName = "Stockfish"
     private(set) var engineProblem: String?
@@ -70,7 +76,7 @@ final class GameModel {
         analyst = UCIEngine(options: ["Threads": "\(threads)", "Hash": "256"]) { ProcessTransport(executable: updater.activeEngine) }
         player = UCIEngine(options: ["Hash": "64"]) { ProcessTransport(executable: updater.activeEngine) }
         analyst.onNameChange = { [weak self] in self?.engineName = $0; self?.engineProblem = nil }
-        analyst.onFailure = { [weak self] in self?.engineProblem = $0; self?.running = nil }
+        analyst.onFailure = { [weak self] in self?.engineProblem = $0; self?.running = nil; self?.playReplyIfReady() }
         player.onFailure = { [weak self] in self?.engineProblem = $0; self?.isThinking = false }
         refresh(0)
         analyse()
@@ -185,7 +191,7 @@ final class GameModel {
 
     func beginEditing() {
         analyst.cancel(); running = nil
-        player.cancel(); isThinking = false
+        player.cancel(); isThinking = false; reply = nil
         selected = nil; promotion = nil
         editor = Editor(position: game.position, castling: game.position.castling)
     }
@@ -275,7 +281,7 @@ final class GameModel {
         if let r = running, r == (generation, i, stage) { return }
         running = (generation, i, stage)
         let token = generation
-        analyst.search(request(i, limits: stage == 1 ? "depth 14 movetime 1500" : "depth 28 movetime 12000", multiPV: 3)) { [weak self] analysis in
+        analyst.search(request(i, limits: stage == 1 ? "depth 14 movetime 1500" : "depth 28 movetime \(thinkingTime * 1000)", multiPV: 3)) { [weak self] analysis in
             guard let self, self.generation == token, analysis.depth >= (self.infos[i].analysis?.depth ?? 0) else { return }
             self.infos[i].analysis = analysis
             self.rate(i); self.rate(i + 1)
@@ -285,6 +291,7 @@ final class GameModel {
             self.infos[i].stage = max(self.infos[i].stage, stage)
             self.rate(i); self.rate(i + 1)
             self.analyse()
+            self.playReplyIfReady()
         }
     }
 
@@ -296,17 +303,27 @@ final class GameModel {
     private func considerReply() {
         player.cancel()
         isThinking = false
+        reply = nil
         guard !isEditing, isOpponentsTurn else { return }
         isThinking = true
         let full = elo >= Self.fullStrength
         player.setOption("UCI_LimitStrength", full ? "false" : "true")
         if !full { player.setOption("UCI_Elo", "\(Int(elo))") }
         // Any change to the game cancels this search, so its answer always fits the board.
-        player.search(request(game.index, limits: "movetime 900")) { [weak self] move in
+        player.search(request(game.index, limits: "depth 28 movetime \(thinkingTime * 1000)")) { [weak self] move in
             guard let self else { return }
-            self.isThinking = false
-            if let move { self.play(move) }
+            self.reply = move
+            if move == nil { self.isThinking = false }
+            self.playReplyIfReady()
         }
+    }
+
+    private func playReplyIfReady() {
+        // If the analysis engine has failed, don't wait for it forever.
+        guard let move = reply, info.stage >= 2 || engineProblem != nil else { return }
+        reply = nil
+        isThinking = false
+        play(move)
     }
 
     /// Picks up the engine chosen in the Stockfish window.

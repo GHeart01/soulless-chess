@@ -91,6 +91,7 @@ struct SidePanel: View {
                 Text(model.isThinking ? "Stockfish is thinking…" : "\(model.position.turn.name) to move")
             }
             Spacer(minLength: 0)
+            if model.isThinking { ProgressView().controlSize(.small).help("Stockfish is thinking").accessibilityLabel("Stockfish is thinking") }
             if let score = model.score(at: model.game.index) {
                 Text(score.text).font(.system(size: 17, weight: .bold)).monospacedDigit()
             }
@@ -148,6 +149,15 @@ struct SidePanel: View {
                 }
                 .labelsHidden().pickerStyle(.segmented).frame(width: 170)
             }
+            HStack {
+                Text("Thinking time")
+                Spacer()
+                Picker("Thinking time", selection: $model.thinkingTime) {
+                    ForEach([3, 5, 10, 20, 30], id: \.self) { Text("\($0)s").tag($0) }
+                }
+                .labelsHidden().pickerStyle(.segmented).frame(width: 200)
+            }
+            .help("How long Stockfish may spend on each position")
             if model.opponent != nil {
                 HStack {
                     Slider(value: $model.elo, in: 1400...GameModel.fullStrength, step: 100).accessibilityLabel("Strength")
